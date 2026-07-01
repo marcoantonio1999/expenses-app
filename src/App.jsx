@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   CalendarDays,
-  Check,
   CopyPlus,
   Download,
   FileUp,
@@ -12,6 +11,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  TriangleAlert,
   Trash2,
   WalletCards,
 } from 'lucide-react';
@@ -26,6 +26,7 @@ const entryTypes = [
 const defaultCategories = {
   income: ['Sueldo', 'Freelance', 'Ventas', 'Bonos', 'Otros'],
   expense: ['Renta', 'Servicios', 'Comida', 'Transporte', 'Salud', 'Ocio', 'Deudas', 'Otros'],
+  unexpected: ['Carro', 'Casa', 'Salud', 'Familia', 'Trabajo', 'Otro'],
 };
 
 const createId = () => {
@@ -56,7 +57,16 @@ const normalizeAmount = (value) => {
   return Number.isFinite(amount) ? Math.max(0, amount) : 0;
 };
 
-const emptyMonth = () => ({ income: [], expenses: [] });
+const emptyMonth = () => ({ income: [], expenses: [], unexpected: [] });
+
+const normalizeMonth = (month = {}) => ({
+  income: Array.isArray(month.income) ? month.income : [],
+  expenses: Array.isArray(month.expenses) ? month.expenses : [],
+  unexpected: Array.isArray(month.unexpected) ? month.unexpected : [],
+});
+
+const normalizeMonths = (months = {}) =>
+  Object.fromEntries(Object.entries(months).map(([key, month]) => [key, normalizeMonth(month)]));
 
 const starterData = () => ({
   profile: {
@@ -78,7 +88,7 @@ const loadData = () => {
         currency: parsed.profile?.currency || 'MXN',
         monthlyTarget: normalizeAmount(parsed.profile?.monthlyTarget || 0),
       },
-      months: parsed.months || { [getMonthKey()]: emptyMonth() },
+      months: parsed.months ? normalizeMonths(parsed.months) : { [getMonthKey()]: emptyMonth() },
     };
   } catch {
     return starterData();
@@ -93,13 +103,15 @@ const formatMoney = (amount, currency) =>
   }).format(amount || 0);
 
 const getTotals = (month) => {
-  const income = month.income.reduce((total, item) => total + item.amount, 0);
-  const expenses = month.expenses.reduce((total, item) => total + item.amount, 0);
-  const fixedIncome = month.income
+  const normalizedMonth = normalizeMonth(month);
+  const income = normalizedMonth.income.reduce((total, item) => total + item.amount, 0);
+  const expenses = normalizedMonth.expenses.reduce((total, item) => total + item.amount, 0);
+  const unexpected = normalizedMonth.unexpected.reduce((total, item) => total + item.amount, 0);
+  const fixedIncome = normalizedMonth.income
     .filter((item) => item.type === 'fixed')
     .reduce((total, item) => total + item.amount, 0);
   const variableIncome = income - fixedIncome;
-  const fixedExpenses = month.expenses
+  const fixedExpenses = normalizedMonth.expenses
     .filter((item) => item.type === 'fixed')
     .reduce((total, item) => total + item.amount, 0);
   const variableExpenses = expenses - fixedExpenses;
@@ -107,12 +119,15 @@ const getTotals = (month) => {
   return {
     income,
     expenses,
+    unexpected,
     balance: income - expenses,
+    realBalance: income - expenses - unexpected,
     fixedIncome,
     variableIncome,
     fixedExpenses,
     variableExpenses,
     savingRate: income > 0 ? ((income - expenses) / income) * 100 : 0,
+    realSavingRate: income > 0 ? ((income - expenses - unexpected) / income) * 100 : 0,
   };
 };
 
@@ -128,14 +143,14 @@ function App() {
   const fileInputRef = useRef(null);
   const [data, setData] = useState(loadData);
   const [selectedMonth, setSelectedMonth] = useState(getMonthKey());
-  const [forms, setForms] = useState({ income: blankForm, expense: blankForm });
+  const [forms, setForms] = useState({ income: blankForm, expense: blankForm, unexpected: blankForm });
   const [editing, setEditing] = useState(null);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data, null, 2));
   }, [data]);
 
-  const currentMonth = data.months[selectedMonth] || emptyMonth();
+  const currentMonth = normalizeMonth(data.months[selectedMonth]);
   const totals = useMemo(() => getTotals(currentMonth), [currentMonth]);
 
   const monthsWithCurrent = useMemo(() => {
@@ -153,7 +168,7 @@ function App() {
 
   const maxHistoryTotal = Math.max(
     1,
-    ...history.map((item) => Math.max(item.totals.income, item.totals.expenses)),
+    ...history.map((item) => Math.max(item.totals.income, item.totals.expenses, item.totals.unexpected)),
   );
 
   const updateProfile = (field, value) => {
@@ -193,7 +208,7 @@ function App() {
 
   const submitEntry = (kind) => {
     const form = forms[kind];
-    const targetList = kind === 'income' ? 'income' : 'expenses';
+    const targetList = kind === 'income' ? 'income' : kind === 'unexpected' ? 'unexpected' : 'expenses';
     const name = form.name.trim();
     const amount = normalizeAmount(form.amount);
     if (!name || amount <= 0) return;
@@ -202,13 +217,13 @@ function App() {
       id: editing?.kind === kind ? editing.id : createId(),
       name,
       amount,
-      type: form.type,
+      type: kind === 'unexpected' ? 'unexpected' : form.type,
       category: form.category || 'Otros',
       notes: form.notes.trim(),
     };
 
     setData((previous) => {
-      const month = previous.months[selectedMonth] || emptyMonth();
+      const month = normalizeMonth(previous.months[selectedMonth]);
       const currentItems = month[targetList];
       const nextItems =
         editing?.kind === kind
@@ -246,9 +261,9 @@ function App() {
   };
 
   const deleteEntry = (kind, id) => {
-    const targetList = kind === 'income' ? 'income' : 'expenses';
+    const targetList = kind === 'income' ? 'income' : kind === 'unexpected' ? 'unexpected' : 'expenses';
     setData((previous) => {
-      const month = previous.months[selectedMonth] || emptyMonth();
+      const month = normalizeMonth(previous.months[selectedMonth]);
       return {
         ...previous,
         months: {
@@ -269,11 +284,11 @@ function App() {
 
   const copyFixedFromPreviousMonth = () => {
     const previousKey = addMonths(selectedMonth, -1);
-    const previousMonth = data.months[previousKey];
+    const previousMonth = normalizeMonth(data.months[previousKey]);
     if (!previousMonth) return;
 
     setData((previous) => {
-      const month = previous.months[selectedMonth] || emptyMonth();
+      const month = normalizeMonth(previous.months[selectedMonth]);
       const existingNames = new Set(
         [...month.income, ...month.expenses].map((item) => `${item.type}-${item.name}-${item.amount}`),
       );
@@ -289,6 +304,7 @@ function App() {
         months: {
           ...previous.months,
           [selectedMonth]: {
+            ...month,
             income: [...month.income, ...copyItems(previousMonth.income)],
             expenses: [...month.expenses, ...copyItems(previousMonth.expenses)],
           },
@@ -320,7 +336,7 @@ function App() {
           currency: parsed.profile.currency || 'MXN',
           monthlyTarget: normalizeAmount(parsed.profile.monthlyTarget || 0),
         },
-        months: parsed.months,
+        months: normalizeMonths(parsed.months),
       });
       const importedMonths = Object.keys(parsed.months).sort();
       setSelectedMonth(importedMonths.at(-1) || getMonthKey());
@@ -474,7 +490,7 @@ function App() {
             />
 
             <EntryPanel
-              title="Gastos"
+              title="Gastos planeados"
               kind="expense"
               icon={<Trash2 size={18} />}
               entries={currentMonth.expenses}
@@ -487,6 +503,22 @@ function App() {
               onDelete={(id) => deleteEntry('expense', id)}
             />
           </div>
+
+          <EntryPanel
+            title="Imprevistos"
+            kind="unexpected"
+            icon={<TriangleAlert size={18} />}
+            entries={currentMonth.unexpected}
+            form={forms.unexpected}
+            currency={data.profile.currency}
+            editing={editing?.kind === 'unexpected'}
+            showType={false}
+            helperText="Se registran aparte y no afectan el balance general ni la meta de ahorro."
+            onChange={(field, value) => updateForm('unexpected', field, value)}
+            onSubmit={() => submitEntry('unexpected')}
+            onEdit={(entry) => editEntry('unexpected', entry)}
+            onDelete={(id) => deleteEntry('unexpected', id)}
+          />
         </section>
 
         <aside className="space-y-6">
@@ -514,7 +546,7 @@ function SummaryGrid({ totals, currency, target }) {
       tone: 'bg-teal-600',
     },
     {
-      label: 'Gastos',
+      label: 'Gastos planeados',
       value: formatMoney(totals.expenses, currency),
       detail: `Fijos ${formatMoney(totals.fixedExpenses, currency)} · Variables ${formatMoney(totals.variableExpenses, currency)}`,
       tone: 'bg-rose-600',
@@ -526,6 +558,12 @@ function SummaryGrid({ totals, currency, target }) {
       tone: totals.balance >= 0 ? 'bg-emerald-600' : 'bg-amber-600',
     },
     {
+      label: 'Imprevistos',
+      value: formatMoney(totals.unexpected, currency),
+      detail: `Balance real ${formatMoney(totals.realBalance, currency)} · ahorro real ${totals.realSavingRate.toFixed(1)}%`,
+      tone: 'bg-orange-500',
+    },
+    {
       label: 'Meta',
       value: target > 0 ? `${targetProgress.toFixed(0)}%` : 'Sin meta',
       detail: target > 0 ? `${formatMoney(Math.max(0, target - totals.balance), currency)} por lograr` : 'Define una meta mensual',
@@ -534,7 +572,7 @@ function SummaryGrid({ totals, currency, target }) {
   ];
 
   return (
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
       {items.map((item) => (
         <article key={item.label} className="rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
           <div className="flex items-start justify-between gap-3">
@@ -551,9 +589,28 @@ function SummaryGrid({ totals, currency, target }) {
   );
 }
 
-function EntryPanel({ title, kind, icon, entries, form, currency, editing, onChange, onSubmit, onEdit, onDelete }) {
+function EntryPanel({
+  title,
+  kind,
+  icon,
+  entries,
+  form,
+  currency,
+  editing,
+  showType = true,
+  helperText,
+  onChange,
+  onSubmit,
+  onEdit,
+  onDelete,
+}) {
   const categories = defaultCategories[kind];
   const total = entries.reduce((sum, item) => sum + item.amount, 0);
+  const placeholder = {
+    income: 'Sueldo, bono, venta',
+    expense: 'Renta, súper, gasolina',
+    unexpected: 'Reparación del carro, deducible, urgencia',
+  }[kind];
 
   return (
     <section className="rounded-lg border border-slate-200 bg-white shadow-soft">
@@ -567,6 +624,10 @@ function EntryPanel({ title, kind, icon, entries, form, currency, editing, onCha
         </div>
       </div>
 
+      {helperText ? (
+        <p className="border-b border-slate-200 px-4 py-3 text-sm text-slate-500">{helperText}</p>
+      ) : null}
+
       <div className="grid gap-3 border-b border-slate-200 p-4">
         <Field label="Concepto">
           <input
@@ -574,10 +635,10 @@ function EntryPanel({ title, kind, icon, entries, form, currency, editing, onCha
             className="h-10 w-full rounded-md border border-slate-300 px-3 text-sm"
             value={form.name}
             onChange={(event) => onChange('name', event.target.value)}
-            placeholder={kind === 'income' ? 'Sueldo, bono, venta' : 'Renta, súper, gasolina'}
+            placeholder={placeholder}
           />
         </Field>
-        <div className="grid gap-3 sm:grid-cols-2">
+        <div className={showType ? 'grid gap-3 sm:grid-cols-2' : 'grid gap-3'}>
           <Field label="Monto">
             <input
               data-testid={`${kind}-amount`}
@@ -589,20 +650,22 @@ function EntryPanel({ title, kind, icon, entries, form, currency, editing, onCha
               placeholder="0"
             />
           </Field>
-          <Field label="Tipo">
-            <select
-              data-testid={`${kind}-type`}
-              className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
-              value={form.type}
-              onChange={(event) => onChange('type', event.target.value)}
-            >
-              {entryTypes.map((type) => (
-                <option key={type.value} value={type.value}>
-                  {type.label}
-                </option>
-              ))}
-            </select>
-          </Field>
+          {showType ? (
+            <Field label="Tipo">
+              <select
+                data-testid={`${kind}-type`}
+                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+                value={form.type}
+                onChange={(event) => onChange('type', event.target.value)}
+              >
+                {entryTypes.map((type) => (
+                  <option key={type.value} value={type.value}>
+                    {type.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : null}
         </div>
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
           <Field label="Categoría">
@@ -641,9 +704,11 @@ function EntryPanel({ title, kind, icon, entries, form, currency, editing, onCha
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="truncate font-medium text-slate-950">{entry.name}</p>
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-                    {entry.type === 'fixed' ? 'Fijo' : 'Variable'}
-                  </span>
+                  {showType ? (
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
+                      {entry.type === 'fixed' ? 'Fijo' : 'Variable'}
+                    </span>
+                  ) : null}
                 </div>
                 <p className="mt-1 text-sm text-slate-500">{entry.category || 'Otros'}</p>
               </div>
@@ -689,7 +754,7 @@ function BreakdownPanel({ month, currency }) {
     <section className="rounded-lg border border-slate-200 bg-white p-4 shadow-soft">
       <div className="mb-4 flex items-center gap-2">
         <LineChart size={18} className="text-teal-700" />
-        <h2 className="font-semibold text-slate-950">Gasto por categoría</h2>
+        <h2 className="font-semibold text-slate-950">Gasto planeado por categoría</h2>
       </div>
       <div className="space-y-3">
         {rows.length === 0 ? (
@@ -741,6 +806,13 @@ function HistoryPanel({ history, currency, maxHistoryTotal, selectedMonth, onSel
             <div className="mt-3 grid gap-2">
               <HistoryBar label="Ingreso" amount={totals.income} max={maxHistoryTotal} color="bg-teal-600" currency={currency} />
               <HistoryBar label="Gasto" amount={totals.expenses} max={maxHistoryTotal} color="bg-rose-500" currency={currency} />
+              <HistoryBar
+                label="Imprev."
+                amount={totals.unexpected}
+                max={maxHistoryTotal}
+                color="bg-orange-500"
+                currency={currency}
+              />
             </div>
           </button>
         ))}
